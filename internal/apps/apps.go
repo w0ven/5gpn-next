@@ -123,6 +123,20 @@ var catalog = []App{
 	},
 }
 
+// IsWhatsAppChat 限定使用 Noise 握手的已知聊天主机，不包括网页和媒体 CDN。
+func IsWhatsAppChat(host string) bool {
+	label, ok := strings.CutSuffix(strings.ToLower(host), ".whatsapp.net")
+	if !ok {
+		return false
+	}
+	switch label {
+	case "g", "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8",
+		"e9", "e10", "e11", "e12", "e13", "e14", "e15", "e16":
+		return true
+	}
+	return false
+}
+
 // All 返回全部应用（展示顺序）。
 func All() []App {
 	return append([]App(nil), catalog...)

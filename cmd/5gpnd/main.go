@@ -213,6 +213,7 @@ func applyRules(cfg *config.Config, eng *policy.Engine) error {
 	//   内置前置（私网保护）
 	//   → 用户规则（最高优先，可覆盖广告拦截）
 	//   → 广告拦截（白名单 direct 在前、RULE-SET block 在后）
+	//   → 邮件收发服务器精确直连
 	//   → 应用分流（具体应用在前、Google 这类大清单在后）
 	//   → Google 下载链路修复（必须在国内直连之前）
 	//   → 内置兜底（国内直连）
@@ -244,6 +245,7 @@ func applyRules(cfg *config.Config, eng *policy.Engine) error {
 	all = append(all, config.BuiltinDoHBlock()...)
 	all = append(all, cfg.Rules...)
 	all = append(all, cfg.BuiltinAdBlock()...)
+	all = append(all, config.BuiltinMailDirect()...)
 	all = append(all, cfg.AppRules()...)
 	all = append(all, googleFix...)
 	all = append(all, config.BuiltinPost()...)
@@ -684,7 +686,7 @@ func cmdRun(args []string) error {
 			Recorder:        rec,
 			OnConn:          traffic.Conn,
 			OnTraffic:       traffic.Traffic,
-			HintLookup:      hints.Lookup,
+			HintLookup:      hints.LookupMatching,
 			ClientCIDR:      clientPfx,
 			OnDial:          health.RecordForward,
 			OnEgressTraffic: health.AddEgressTraffic,

@@ -20,6 +20,35 @@ func TestAddLookupLatestWins(t *testing.T) {
 	}
 }
 
+func TestLookupMatchingRefreshAndEviction(t *testing.T) {
+	s := New()
+	const client = "172.22.2.42"
+	const chat = "g.whatsapp.net"
+	match := func(h string) bool { return h == chat }
+	s.Add(client, chat)
+	for i := 1; i < perClient; i++ {
+		s.Add(client, fmt.Sprintf("other%d.example", i))
+	}
+	s.Add(client, chat)
+	if got, ok := s.Lookup(client); !ok || got != chat {
+		t.Fatalf("重复查询应成为最新线索，得到 %q", got)
+	}
+	s.Add(client, "cdn.example")
+	if got, ok := s.LookupMatching(client, match); !ok || got != chat {
+		t.Fatalf("刷新后的聊天线索被错误淘汰：%q", got)
+	}
+	if _, ok := s.LookupMatching("172.22.2.43", match); ok {
+		t.Fatal("不得跨客户端使用聊天线索")
+	}
+	s.m[client][perClient-2].at = time.Now().Add(-ttl - time.Second)
+	if _, ok := s.LookupMatching(client, match); ok {
+		t.Fatal("不能用过期或不匹配的线索")
+	}
+	if got, ok := s.Lookup(client); !ok || got != "cdn.example" {
+		t.Fatalf("普通回退仍应使用最新线索，得到 %q", got)
+	}
+}
+
 func TestLookupUnknownClient(t *testing.T) {
 	s := New()
 	if _, ok := s.Lookup("10.0.0.1"); ok {

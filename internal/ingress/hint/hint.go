@@ -65,30 +65,34 @@ func (s *Store) Add(client, host string) {
 	}
 
 	es := s.m[client]
-	// 同域名刷新时间戳即可，避免重复占位
+	// 查询和淘汰都按位置判断新旧，重复命中的域名也必须移到末尾。
 	for i := range es {
 		if es[i].host == host {
-			es[i].at = now
-			s.m[client] = es
-			return
+			es = append(es[:i], es[i+1:]...)
+			break
 		}
 	}
-	es = append(es, entry{host: host, at: now})
-	if len(es) > perClient {
-		es = es[len(es)-perClient:]
+	if len(es) == perClient {
+		copy(es, es[1:])
+		es = es[:len(es)-1]
 	}
-	s.m[client] = es
+	s.m[client] = append(es, entry{host: host, at: now})
 }
 
 // Lookup 返回 client 最近一次未过期的域名线索。
 // 不消费线索：同一 App 可能对同一域名开多条连接。
 func (s *Store) Lookup(client string) (string, bool) {
+	return s.LookupMatching(client, nil)
+}
+
+// LookupMatching 只在当前客户端的有效线索里找最近的匹配项。match 在锁内执行。
+func (s *Store) LookupMatching(client string, match func(string) bool) (string, bool) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	es := s.m[client]
 	for i := len(es) - 1; i >= 0; i-- {
-		if now.Sub(es[i].at) <= ttl {
+		if now.Sub(es[i].at) <= ttl && (match == nil || match(es[i].host)) {
 			return es[i].host, true
 		}
 	}

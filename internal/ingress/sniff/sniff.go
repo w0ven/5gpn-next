@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/w0ven/5gpn-next/internal/apps"
 	"github.com/w0ven/5gpn-next/internal/egress"
 	"github.com/w0ven/5gpn-next/internal/policy"
 	"github.com/w0ven/5gpn-next/internal/trace"
@@ -34,6 +35,14 @@ import (
 
 // ErrNoHost 表示无法从首包还原目的地。
 var ErrNoHost = errors.New("无法从首包识别目标域名")
+
+const (
+	noiseED = "ED\x00\x01"
+	noiseWA = "WA\x06\x03"
+)
+
+var errWhatsAppNoise = fmt.Errorf("WhatsApp Noise: %w", ErrNoHost)
+var errIncompleteNoise = errors.New("WhatsApp Noise 前导不完整")
 
 // Recorder 接收连接决策记录。
 type Recorder interface{ Record(t *trace.Trace) }
@@ -78,10 +87,8 @@ type Server struct {
 	OnConn    ConnStat
 	OnTraffic TrafficStat
 
-	// HintLookup 返回该客户端最近经 DoT 被改写到网关的域名（可为空）。
-	// 无 SNI 私有协议（如 WhatsApp Noise）嗅探失败时用它回退还原目的地；
-	// 只作兜底，绝不覆盖显式嗅探结果。
-	HintLookup func(client string) (string, bool)
+	// HintLookup 只在嗅探失败时使用；match 非空时不得回退到不匹配的域名。
+	HintLookup func(client string, match func(string) bool) (string, bool)
 
 	// ClientCIDR 限定可使用接管入口的客户端网段；零值仅用于测试或
 	// 显式关闭限制的兼容场景。防火墙是第一层，这里必须再做应用层校验，
@@ -232,10 +239,17 @@ func (s *Server) handle(ctx context.Context, cli net.Conn, isTLS bool) {
 	host, port, err := peekHost(br, isTLS)
 	hinted := false
 	if err != nil {
-		// 无 SNI/Host：用 DNS 线索回退。客户端建连前必然先经 DoT
-		// 查询过目标域名且被改写到网关，那条查询就是目的地。
+		if err == errIncompleteNoise {
+			s.NoHost.Add(1)
+			return
+		}
+		// 手机可能在握手前又解析了其他站点，不能把聊天连接交给那个站点。
+		var match func(string) bool
+		if err == errWhatsAppNoise {
+			match = apps.IsWhatsAppChat
+		}
 		if s.HintLookup != nil {
-			if h, ok := s.HintLookup(client); ok {
+			if h, ok := s.HintLookup(client, match); ok {
 				host, port, hinted = h, portOfConn(cli), true
 				s.Hinted.Add(1)
 			}
@@ -451,13 +465,25 @@ func peekHost(br *bufio.Reader, isTLS bool) (string, int, error) {
 
 // peekSNI 解析 TLS ClientHello 中的 server_name 扩展。
 func peekSNI(br *bufio.Reader) (string, error) {
-	head, err := br.Peek(5)
+	// Noise 前导只有 4 字节，不等 TLS 记录头的第 5 字节，也不消费首包。
+	head, err := br.Peek(4)
 	if err != nil {
+		// EOF 或超时后不能将半截聊天握手转发给最近的无关站点。
+		if len(head) > 0 && (strings.HasPrefix(noiseED, string(head)) || strings.HasPrefix(noiseWA, string(head))) {
+			return "", errIncompleteNoise
+		}
 		return "", err
 	}
-	// 0x16 = Handshake
 	if head[0] != 0x16 {
+		switch string(head) {
+		case noiseED, noiseWA:
+			return "", errWhatsAppNoise
+		}
 		return "", ErrNoHost
+	}
+	head, err = br.Peek(5)
+	if err != nil {
+		return "", err
 	}
 	recLen := int(binary.BigEndian.Uint16(head[3:5]))
 	if recLen <= 0 || recLen > 16384 {

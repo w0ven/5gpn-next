@@ -142,6 +142,51 @@ func TestShortCircuitSkipsUpstreamForBlockAndProxy(t *testing.T) {
 	}
 }
 
+func TestMailAnswerHonorsEarlierCIDR(t *testing.T) {
+	const host = "imap.gmail.com"
+	q := new(dns.Msg).SetQuestion(host+".", dns.TypeA)
+	upstream := new(dns.Msg).SetReply(q)
+	upstream.Answer = []dns.RR{&dns.A{
+		Hdr: dns.RR_Header{Name: host + ".", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+		A:   net.IPv4(192, 0, 2, 82),
+	}}
+	for _, tc := range []struct {
+		cidr   string
+		action policy.Action
+		rcode  int
+		wantIP string
+	}{
+		{"0.0.0.0/0", policy.ActionBlock, dns.RcodeNameError, ""},
+		{"0.0.0.0/0", policy.ActionProxy, dns.RcodeSuccess, "172.22.0.1"},
+		{"10.0.0.0/8", policy.ActionDirect, dns.RcodeSuccess, "192.0.2.82"},
+	} {
+		eng := policy.New()
+		for _, rule := range []policy.Rule{
+			{Kind: policy.KindIPCIDR, Value: tc.cidr, Action: tc.action},
+			{Kind: policy.KindDomain, Value: host, Action: policy.ActionDirect},
+		} {
+			if err := eng.AddRule(rule); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := &Server{
+			GatewayIP:  netip.MustParseAddr("172.22.0.1"),
+			ClientCIDR: netip.MustParsePrefix("172.22.0.0/16"),
+			Policy:     func() *policy.Engine { return eng },
+			cache:      map[string]cacheEntry{host + "|1": {msg: upstream, expire: time.Now().Add(time.Minute)}},
+		}
+		w := &captureDNSWriter{remote: &net.TCPAddr{IP: net.ParseIP("172.22.2.9")}}
+		s.handle(w, q.Copy())
+		if w.msg == nil || w.msg.Rcode != tc.rcode {
+			t.Fatalf("%s %s 期望 rcode=%d, 得到 %v", tc.cidr, tc.action, tc.rcode, w.msg)
+		}
+		got := answerAddrs(w.msg)
+		if tc.wantIP == "" && len(got) != 0 || tc.wantIP != "" && (len(got) != 1 || got[0].String() != tc.wantIP) {
+			t.Errorf("%s %s 期望 %q，得到 %v", tc.cidr, tc.action, tc.wantIP, got)
+		}
+	}
+}
+
 func TestLoopbackPoisonDoesNotMisrouteUnknownDomainToDirect(t *testing.T) {
 	eng := policy.New()
 	_ = eng.AddRule(policy.Rule{Kind: policy.KindIPCIDR, Value: "127.0.0.0/8", Action: policy.ActionDirect})
