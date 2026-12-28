@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -204,6 +205,19 @@ func TestMatchDomainShortCircuitAndUserIPPrecedence(t *testing.T) {
 	_ = e2.AddRule(Rule{Kind: KindDomainSuffix, Value: "google.com", Action: ActionProxy, Egress: "jp"})
 	if _, ok := e2.MatchDomainShortCircuit(TargetFromHostPort("dns.google.com", 443)); ok {
 		t.Fatal("must not short-circuit across preceding public IP-CIDR rule")
+	}
+}
+
+func TestPrivateOnlyRequiresWholePrefix(t *testing.T) {
+	for _, cidr := range []string{"0.0.0.0/0", "0.0.0.0/1", "10.0.0.0/7", "172.16.0.0/11", "192.168.0.0/15", "169.254.0.0/15", "::/0", "fc00::/6", "fe80::/9", "::ffff:0.0.0.0/96"} {
+		if isPrivateOrReservedPrefix(netip.MustParsePrefix(cidr)) {
+			t.Errorf("%s 覆盖公网地址，不能跳过", cidr)
+		}
+	}
+	for _, cidr := range []string{"0.0.0.0/32", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "::/128", "::1/128", "fd00::/8", "fe80::/10", "::ffff:10.0.0.0/104"} {
+		if !isPrivateOrReservedPrefix(netip.MustParsePrefix(cidr)) {
+			t.Errorf("%s 完全处于保护范围内", cidr)
+		}
 	}
 }
 

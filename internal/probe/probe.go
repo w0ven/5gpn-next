@@ -15,35 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/w0ven/5gpn-next/internal/apps"
 	"github.com/w0ven/5gpn-next/internal/egress"
 	"github.com/w0ven/5gpn-next/internal/policy"
 	"github.com/w0ven/5gpn-next/internal/trace"
 )
-
-// nonTLSSuffixes 列出已知不使用标准 TLS 的服务。
-//
-// WhatsApp 的聊天服务器在 443 上跑自研 Noise 握手，不是 TLS：
-// 发送 ClientHello 会直接被 RST。若把这种情况报成失败，
-// 会得到"WhatsApp 坏了"的假警报——P0 期间就踩过这个坑。
-var nonTLSSuffixes = []string{
-	"g.whatsapp.net",
-	"e1.whatsapp.net",
-	"e2.whatsapp.net",
-	"e3.whatsapp.net",
-	"e4.whatsapp.net",
-	"e5.whatsapp.net",
-	"e6.whatsapp.net",
-	"e7.whatsapp.net",
-	"e8.whatsapp.net",
-	"e9.whatsapp.net",
-	"e10.whatsapp.net",
-	"e11.whatsapp.net",
-	"e12.whatsapp.net",
-	"e13.whatsapp.net",
-	"e14.whatsapp.net",
-	"e15.whatsapp.net",
-	"e16.whatsapp.net",
-}
 
 // nonTLSPorts 列出通常不跑标准 TLS 的端口。
 var nonTLSPorts = map[int]string{
@@ -152,7 +128,8 @@ func (p *Prober) checkAppLayer(ctx context.Context, tr *trace.Trace, conn net.Co
 		tr.Step(trace.StageApp, trace.StatusSkipped, "端口 %d 通常为 %s，跳过 TLS 校验", t.Port, why)
 		return
 	}
-	if isKnownNonTLS(t.Host) {
+	// 聊天服务器说 Noise 而非 TLS，ClientHello 被重置不代表消息端口不可用。
+	if apps.IsWhatsAppChat(t.Host) {
 		tr.Step(trace.StageApp, trace.StatusSkipped,
 			"%s 使用私有握手（非标准 TLS），TCP 可达即视为正常", t.Host)
 		return
@@ -174,16 +151,6 @@ func (p *Prober) checkAppLayer(ctx context.Context, tr *trace.Trace, conn net.Co
 	st := tc.ConnectionState()
 	tr.Step(trace.StageApp, trace.StatusOK, "TLS %s ALPN=%s 证书校验通过",
 		tlsVersionName(st.Version), orDefault(st.NegotiatedProtocol, "-"))
-}
-
-func isKnownNonTLS(host string) bool {
-	h := strings.ToLower(host)
-	for _, s := range nonTLSSuffixes {
-		if h == s {
-			return true
-		}
-	}
-	return false
 }
 
 // isBenignTLSError 判断 TLS 失败是否属于"对端不说 TLS"而非真故障。

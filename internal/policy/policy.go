@@ -505,12 +505,34 @@ func normalizeAddrs(in []netip.Addr) []netip.Addr {
 	return out
 }
 
+var protectedPrefixes = [...]netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("::1/128"),
+}
+
 func isPrivateOrReservedPrefix(p netip.Prefix) bool {
-	a := p.Masked().Addr().Unmap()
-	if !a.IsValid() {
-		return false
+	// 必须整个网段都落在保护范围内。只看起始地址会误跳过 0.0.0.0/0 等规则。
+	a := p.Masked().Addr()
+	bits := p.Bits()
+	if a.Is4In6() {
+		a = a.Unmap()
+		bits -= 96
 	}
-	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified()
+	if a.IsUnspecified() {
+		return p.IsSingleIP()
+	}
+	for _, protected := range protectedPrefixes {
+		if bits >= protected.Bits() && protected.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 // filterDNSPoisonForTakeover 剔除本机 DNS 对公网域名返回的回环/未指定/私网地址

@@ -419,6 +419,24 @@ func BuiltinPre() []string {
 	}
 }
 
+// BuiltinMailDirect 只匹配收发信主机。DNS 查询不含目标端口，若把地址
+// 改成网关，手机的 IMAP、SMTP 和 POP 连接会发往没有对应监听的端口。
+func BuiltinMailDirect() []string {
+	return []string{
+		"DOMAIN,imap.mail.me.com,direct",
+		"DOMAIN,smtp.mail.me.com,direct",
+		"DOMAIN,imap.gmail.com,direct",
+		"DOMAIN,smtp.gmail.com,direct",
+		"DOMAIN,pop.gmail.com,direct",
+		"DOMAIN,imap.googlemail.com,direct",
+		"DOMAIN,smtp.googlemail.com,direct",
+		"DOMAIN,pop.googlemail.com,direct",
+		"DOMAIN,outlook.office365.com,direct",
+		"DOMAIN,smtp.office365.com,direct",
+		"DOMAIN,smtp-mail.outlook.com,direct",
+	}
+}
+
 // BuiltinPost 是用户规则之后的内置兜底：国内域名与国内 IP 直连。
 // 放在用户规则之后，用户仍可用自定义规则覆盖个别域名。
 func BuiltinPost() []string {

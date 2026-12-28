@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/w0ven/5gpn-next/internal/egress"
 	"github.com/w0ven/5gpn-next/internal/manage"
 	"github.com/w0ven/5gpn-next/internal/policy"
+	"github.com/w0ven/5gpn-next/internal/ruleset"
 )
 
 // newRuleManager 用与生产相同的 applyRules 装配热重载。
@@ -118,6 +120,91 @@ func TestRemoveRuleChecksExpectedText(t *testing.T) {
 	}
 	if got := m.Rules(); len(got) != 1 || got[0] != "DOMAIN,b.com,block" {
 		t.Fatalf("剩余规则 = %v", got)
+	}
+}
+
+func TestMailRulesBeforeAppsNotBeforeUser(t *testing.T) {
+	cfg := config.Default()
+	cfg.Final = "proxy:other"
+	cfg.Apps = map[string]string{"google": "google-node", "meta": "meta-node"}
+	compile := func() *policy.Engine {
+		t.Helper()
+		e := readyEngine()
+		for _, name := range []string{"facebook", "instagram", "whatsapp", "google"} {
+			ds := ruleset.NewDomainSet()
+			if name == "google" {
+				ds.AddRule("+.googlemail.com")
+				ds.AddRule("+.gmail.com")
+			}
+			e.RegisterDomainSet("app-"+name, ds)
+		}
+		if cfg.AdBlock.Enabled {
+			ad := ruleset.NewDomainSet()
+			ad.AddRule("pop.googlemail.com")
+			e.RegisterDomainSet(config.AdBlockRuleSetName, ad)
+		}
+		if err := applyRules(cfg, e); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := compile()
+	for _, host := range []string{
+		"IMAP.Mail.Me.Com.", "smtp.mail.me.com", "outlook.office365.com", "smtp.office365.com", "smtp-mail.outlook.com",
+		"imap.gmail.com", "smtp.gmail.com", "pop.gmail.com", "imap.googlemail.com", "smtp.googlemail.com", "pop.googlemail.com",
+	} {
+		tgt := policy.TargetFromHostPort(host, 443)
+		d, ok := e.MatchDomainShortCircuit(tgt)
+		if !ok || d.Action != policy.ActionDirect || d.Index < 0 || d.Rule != "DOMAIN,"+tgt.Host {
+			t.Errorf("%s 未命中精确直连: %+v", host, d)
+		}
+	}
+	for host, exit := range map[string]string{
+		"www.icloud.com": "other", "outlook.live.com": "other", "x.imap.mail.me.com": "other",
+		"imap.mail.me.com.example": "other", "mail.google.com": "google-node",
+		"g.whatsapp.net": "meta-node", "web.whatsapp.com": "meta-node", "mmg.whatsapp.net": "meta-node",
+	} {
+		if d := e.Match(policy.TargetFromHostPort(host, 443)); d.Action != policy.ActionProxy || d.Egress != exit {
+			t.Errorf("%s 应经 %s: %+v", host, exit, d)
+		}
+	}
+	cfg.Rules = []string{"DOMAIN,imap.mail.me.com,block", "DOMAIN-SUFFIX,gmail.com,proxy:custom"}
+	cfg.AdBlock.Enabled = true
+	e = compile()
+	if d := e.Match(target(t, "pop.googlemail.com:995")); d.Action != policy.ActionBlock {
+		t.Errorf("邮件例外不应覆盖拦截清单: %+v", d)
+	}
+	if d := e.Match(target(t, "imap.mail.me.com:993")); d.Action != policy.ActionBlock {
+		t.Errorf("用户拦截规则失效: %+v", d)
+	}
+	if d := e.Match(target(t, "smtp.gmail.com:587")); d.Action != policy.ActionProxy || d.Egress != "custom" {
+		t.Errorf("用户指定出口失效: %+v", d)
+	}
+}
+
+func TestMailUserCIDRPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		want   policy.Action
+		exit   string
+	}{
+		{"block", policy.ActionBlock, ""},
+		{"proxy:custom", policy.ActionProxy, "custom"},
+	} {
+		cfg := config.Default()
+		cfg.Rules = []string{"IP-CIDR,0.0.0.0/0," + tc.action}
+		e := readyEngine()
+		if err := applyRules(cfg, e); err != nil {
+			t.Fatal(err)
+		}
+		tgt := target(t, "imap.gmail.com:443")
+		if d, ok := e.MatchDomainShortCircuit(tgt); ok {
+			t.Errorf("不应跳过 %s: %+v", cfg.Rules[0], d)
+		}
+		d := e.MatchResolved(tgt, []netip.Addr{netip.MustParseAddr("192.0.2.82")})
+		if d.Action != tc.want || d.Egress != tc.exit {
+			t.Errorf("%s 未生效: %+v", cfg.Rules[0], d)
+		}
 	}
 }
 
